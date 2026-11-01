@@ -5,6 +5,7 @@
 #include "screen_ink.h"
 #include "SensorManager.h"
 #include "_preference.h"
+#include "cal_art.h"
 #include "config.h"
 #include "countdown.h"
 #include "display_driver.h"
@@ -288,14 +289,36 @@ void draw_cal_days() {
     totalDays = isLeap ? 29 : 28;
   }
 
-  // Calculate first day of month (0=Sunday)
+  // Calculate first day of month (0=Sunday) and total rows
   int wday1 = (tmInfo.tm_wday - (tmInfo.tm_mday - 1) % 7 + 7) % 7;
+  int totalRows = (wday1 + totalDays - 1) / 7 + 1;
 
   int16_t startX = (CAL_WIDTH - 7 * CAL_DAY_W) / 2;
   int16_t startY = CAL_TOP_H + CAL_HEADER_H;
 
   int jqIndex = 0;
   int jrIndex = 0;
+
+  // Track the artwork index across empty cells in the calendar grid.
+  int artIndex = 0;
+
+  // Draw ink-wash illustrations in empty slots before the first day of the month.
+  for (int pos = 0; pos < wday1; pos++) {
+    int col = pos % 7;
+    int row = pos / 7;
+
+    int16_t x = startX + col * CAL_DAY_W;
+    int16_t y = startY + row * g_calDayH;
+    int16_t imgX = x + (CAL_DAY_W - CAL_ART_W) / 2;
+    int16_t imgY = y + (g_calDayH - CAL_ART_H) / 2;
+
+    int curArt = artIndex % CAL_ART_COUNT;
+    display.drawXBitmap(imgX, imgY, cal_art_black[curArt], CAL_ART_W, CAL_ART_H,
+                        GxEPD_BLACK);
+    display.drawXBitmap(imgX, imgY, cal_art_red[curArt], CAL_ART_W, CAL_ART_H,
+                        GxEPD_RED);
+    artIndex++;
+  }
 
   for (int day = 1; day <= totalDays; day++) {
     int pos = wday1 + day - 1;
@@ -436,6 +459,24 @@ void draw_cal_days() {
     int16_t lunarY = groupTopY2 + 28; // 14px below day number baseline
     u8g2Fonts.setCursor(x + (CAL_DAY_W - lunarW) / 2, lunarY);
     u8g2Fonts.print(lunarStr.c_str());
+  }
+
+  // Draw ink-wash illustrations in empty slots after the last day of the month.
+  for (int pos = wday1 + totalDays; pos < totalRows * 7; pos++) {
+    int col = pos % 7;
+    int row = pos / 7;
+
+    int16_t x = startX + col * CAL_DAY_W;
+    int16_t y = startY + row * g_calDayH;
+    int16_t imgX = x + (CAL_DAY_W - CAL_ART_W) / 2;
+    int16_t imgY = y + (g_calDayH - CAL_ART_H) / 2;
+
+    int curArt = artIndex % CAL_ART_COUNT;
+    display.drawXBitmap(imgX, imgY, cal_art_black[curArt], CAL_ART_W, CAL_ART_H,
+                        GxEPD_BLACK);
+    display.drawXBitmap(imgX, imgY, cal_art_red[curArt], CAL_ART_W, CAL_ART_H,
+                        GxEPD_RED);
+    artIndex++;
   }
 }
 
