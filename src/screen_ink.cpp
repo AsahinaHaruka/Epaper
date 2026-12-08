@@ -12,6 +12,7 @@
 #include "font.h"
 #include "holiday.h"
 #include "icons.h"
+#include "no_task_art.h"
 #include "nongli.h"
 #include "todo.h"
 #include "weather.h"
@@ -878,73 +879,82 @@ static int utf8Len(const char *text) {
   return count;
 }
 
-// === "今日无待办" weather-aware illustration ============================
-// The no-task illustration picks one scene based on the current weather
-// condition (QWeather icon code from weather_data_now()) and draws a small
-// landscape in the right panel where the todo list would normally sit.
-//
-// Categories we draw distinctly:
-//   kClear      100        sun + mountain         (original look)
-//   kClearNight 150        crescent moon + stars + mountain
-//   kCloudy     101,102,103,151,152,153
-//                          partly-cloudy: sun behind a cloud + mountain
-//   kOvercast   104        cloud band + mountain
-//   kRain       300,301,305-318,399
-//                          cloud + raindrops + mountain
-//   kThunder    302,303,304 cloud + lightning bolt + raindrops
-//   kSnow       350,351,400-410,456,457,499
-//                          cloud + snowflakes + snowcapped peak
-//                          (shower snow 350,351 grouped here too)
-//   kFog        500,501,502,509,510 fog bands drift over the mountain
-//   kSand       503,504,507,508,511-515 wind/sand lines blow across
-//   kUnknown    anything else (incl. no weather data) -> bare mountain
+// === "今日无待办" week-rotating, weather-aware artwork ==================
+// Style rotates weekly by ISO week number across 4 bespoke 3-color designs:
+//   0: kStyleInkScroll   (水墨诗境 · 烟雨长卷)
+//   1: kStyleDeskLife    (案头清供 · 书房静物)
+//   2: kStyleMoonWindow  (园林借景 · 月洞花窗)
+//   3: kStyleWoodblock   (东方瑞象 · 套色木刻版画)
+// Artwork within each style matches live QWeather icon conditions (9 categories).
 
-enum NoTodoWeatherKind {
-  kClear,
-  kClearNight,
-  kCloudy,
-  kOvercast,
-  kLightRain,
-  kMediumRain,
-  kHeavyRain,
-  kThunder,
-  kSnow,
-  kFog,
-  kSand,
-  kUnknown,
+enum NoTaskStyle {
+  kStyleInkScroll = 0,
+  kStyleDeskLife = 1,
+  kStyleMoonWindow = 2,
+  kStyleWoodblock = 3,
 };
 
-static NoTodoWeatherKind noTaskWeather(uint16_t icon) {
+enum NoTaskWeatherKind {
+  kWeatherClear = 0,
+  kWeatherClearNight = 1,
+  kWeatherCloudy = 2,
+  kWeatherOvercast = 3,
+  kWeatherRain = 4,
+  kWeatherThunder = 5,
+  kWeatherSnow = 6,
+  kWeatherFog = 7,
+  kWeatherSand = 8,
+};
+
+struct NoTaskCopy {
+  const char *badge;
+  const char *sub1;
+  const char *sub2; // Used for Woodblock 2-line couplet; nullptr for single-line
+};
+
+static NoTaskStyle currentNoTaskStyle() {
+  char weekBuf[8] = {0};
+  strftime(weekBuf, sizeof(weekBuf), "%V", &tmInfo);
+  int weekNum = atoi(weekBuf);
+  if (weekNum <= 0) {
+    weekNum = (tmInfo.tm_yday / 7) + 1;
+  }
+  return static_cast<NoTaskStyle>((weekNum - 1) % NO_TASK_STYLE_COUNT);
+}
+
+static NoTaskWeatherKind noTaskWeather(uint16_t icon, bool hasWeather) {
+  if (!hasWeather) {
+    return (tmInfo.tm_hour >= 19 || tmInfo.tm_hour < 6) ? kWeatherClearNight
+                                                         : kWeatherClear;
+  }
   switch (icon) {
   case 100:
-    return kClear;
+    return kWeatherClear;
   case 150:
-    return kClearNight;
+    return kWeatherClearNight;
   case 101:
   case 102:
   case 103:
   case 151:
   case 152:
   case 153:
-    return kCloudy;
+    return kWeatherCloudy;
   case 104:
-    return kOvercast;
+    return kWeatherOvercast;
   case 300:
-  case 305:
-  case 309:
-  case 314:
-    return kLightRain;
-  case 306:
-  case 399:
-    return kMediumRain;
   case 301:
+  case 305:
+  case 306:
   case 307:
   case 308:
+  case 309:
+  case 314:
   case 315:
   case 316:
   case 317:
   case 318:
-    return kHeavyRain;
+  case 399:
+    return kWeatherRain;
   case 302:
   case 303:
   case 304:
@@ -952,7 +962,7 @@ static NoTodoWeatherKind noTaskWeather(uint16_t icon) {
   case 311:
   case 312:
   case 313:
-    return kThunder;
+    return kWeatherThunder;
   case 350:
   case 351:
   case 400:
@@ -969,13 +979,13 @@ static NoTodoWeatherKind noTaskWeather(uint16_t icon) {
   case 456:
   case 457:
   case 499:
-    return kSnow;
+    return kWeatherSnow;
   case 500:
   case 501:
   case 502:
   case 509:
   case 510:
-    return kFog;
+    return kWeatherFog;
   case 503:
   case 504:
   case 507:
@@ -985,305 +995,273 @@ static NoTodoWeatherKind noTaskWeather(uint16_t icon) {
   case 513:
   case 514:
   case 515:
-    return kSand;
+    return kWeatherSand;
   default:
-    return kUnknown;
+    return (tmInfo.tm_hour >= 19 || tmInfo.tm_hour < 6) ? kWeatherClearNight
+                                                         : kWeatherClear;
   }
 }
 
-// Subtitle shown under "今日无待办".
-static const char *noTaskSubtitle(uint16_t icon) {
-  switch (noTaskWeather(icon)) {
-  case kClear:
-    return "阳光正好，轻松一下";
-  case kClearNight:
-    return "月色温柔，安然入梦";
-  case kCloudy:
-    return "云淡风轻，悠闲一天";
-  case kOvercast:
-    return "天色阴沉，慢享时光";
-  case kLightRain:
-    return "窗外细雨，适合休息";
-  case kMediumRain:
-    return "雨声淅沥，适合休息";
-  case kHeavyRain:
-    return "雨大风急，安心在家";
-  case kThunder:
-    return "雷雨交加，安心在家";
-  case kSnow:
-    return "雪花轻落，万物静谧";
-  case kFog:
-    return "雾气朦胧，慢度时光";
-  case kSand:
-    return "风沙漫天，缩进屋中";
-  default:
-    return "Enjoy your day";
-  }
-}
-
-// Mountain ridge silhouette, drawn at the bottom of the scene.
-// Same geometry as the original single scene: SVG points mapped at scale 0.45,
-// with SVG x=270 aligned to cx and SVG y=450 (the base) aligned to horizonY.
-static void drawMtnRidge(int16_t cx, int16_t horizonY, float G = 1.0f) {
-  const float s = 0.45f * G;
-  auto mx = [&](int sx) { return cx + (int16_t)((sx - 270) * s); };
-  auto my = [&](int sy) { return horizonY + (int16_t)((sy - 450) * s); };
-
-  for (int d = -1; d <= 1; d++) {
-    // Main ridge: 130,450 -> 180,380 -> 210,400 -> 270,300 -> 320,370 ->
-    // 350,350 -> 400,450
-    display.drawLine(mx(130), my(450) + d, mx(180), my(380) + d, GxEPD_BLACK);
-    display.drawLine(mx(180), my(380) + d, mx(210), my(400) + d, GxEPD_BLACK);
-    display.drawLine(mx(210), my(400) + d, mx(270), my(300) + d, GxEPD_BLACK);
-    display.drawLine(mx(270), my(300) + d, mx(320), my(370) + d, GxEPD_BLACK);
-    display.drawLine(mx(320), my(370) + d, mx(350), my(350) + d, GxEPD_BLACK);
-    display.drawLine(mx(350), my(350) + d, mx(400), my(450) + d, GxEPD_BLACK);
-    // Inner ridge: 210,400 -> 250,370 -> 270,300
-    display.drawLine(mx(210), my(400) + d, mx(250), my(370) + d, GxEPD_BLACK);
-    display.drawLine(mx(250), my(370) + d, mx(270), my(300) + d, GxEPD_BLACK);
-  }
-}
-
-static void drawNoTaskSnowflake(int16_t x, int16_t y, float s, uint16_t col) {
-  display.drawLine(x - (int16_t)s, y, x + (int16_t)s, y, col);
-  display.drawLine(x, y - (int16_t)s, x, y + (int16_t)s, col);
-  int16_t s07 = (int16_t)(s * 0.7f + 0.5f);
-  display.drawLine(x - s07, y - s07, x + s07, y + s07, col);
-  display.drawLine(x - s07, y + s07, x + s07, y - s07, col);
-}
-
-// Zen outline cloud drawn with line segments, scalable to match mountain
-// aesthetic
-static void drawZenCloud(int16_t cx, int16_t cyb, float s = 1.0f) {
-  auto dx = [&](float val) { return (int16_t)(val * s + 0.5f); };
-  auto dy = [&](float val) { return cyb - (int16_t)(val * s + 0.5f); };
-
-  // Erase interior with white shapes so mountain doesn't show through
-  display.fillCircle(cx - dx(14), dy(6), dx(7), GxEPD_WHITE);
-  display.fillCircle(cx, dy(10), dx(10), GxEPD_WHITE);
-  display.fillCircle(cx + dx(14), dy(6), dx(7), GxEPD_WHITE);
-  display.fillRect(cx - dx(15), dy(8), dx(30), dx(9), GxEPD_WHITE);
-
-  // Draw outline
-  display.drawLine(cx - dx(18), cyb, cx + dx(18), cyb, GxEPD_BLACK);
-  display.drawLine(cx - dx(18), cyb, cx - dx(24), dy(4), GxEPD_BLACK);
-  display.drawLine(cx - dx(24), dy(4), cx - dx(22), dy(10), GxEPD_BLACK);
-  display.drawLine(cx - dx(22), dy(10), cx - dx(14), dy(12), GxEPD_BLACK);
-  display.drawLine(cx - dx(14), dy(12), cx - dx(10), dy(18), GxEPD_BLACK);
-  display.drawLine(cx - dx(10), dy(18), cx + dx(6), dy(19), GxEPD_BLACK);
-  display.drawLine(cx + dx(6), dy(19), cx + dx(12), dy(14), GxEPD_BLACK);
-  display.drawLine(cx + dx(12), dy(14), cx + dx(20), dy(11), GxEPD_BLACK);
-  display.drawLine(cx + dx(20), dy(11), cx + dx(24), dy(5), GxEPD_BLACK);
-  display.drawLine(cx + dx(24), dy(5), cx + dx(18), cyb, GxEPD_BLACK);
-}
-
-static void drawZenRain(int16_t cx, int16_t hor, int intensity,
-                        float G = 1.0f) {
-  int16_t rain[16][3] = {
-      {-45, -50, 10}, {-10, -65, 12}, {10, -45, 15}, {30, -35, 12}};
-  int count = 4;
-  if (intensity >= 2) {
-    rain[4][0] = -30;
-    rain[4][1] = -75;
-    rain[4][2] = 18;
-    rain[5][0] = -5;
-    rain[5][1] = -40;
-    rain[5][2] = 15;
-    rain[6][0] = 35;
-    rain[6][1] = -60;
-    rain[6][2] = 15;
-    rain[7][0] = -50;
-    rain[7][1] = -30;
-    rain[7][2] = 15;
-    count = 8;
-  }
-  if (intensity >= 3) {
-    rain[8][0] = -55;
-    rain[8][1] = -70;
-    rain[8][2] = 15;
-    rain[9][0] = -25;
-    rain[9][1] = -45;
-    rain[9][2] = 12;
-    rain[10][0] = -35;
-    rain[10][1] = -20;
-    rain[10][2] = 10;
-    rain[11][0] = -15;
-    rain[11][1] = -15;
-    rain[11][2] = 8;
-    rain[12][0] = 15;
-    rain[12][1] = -70;
-    rain[12][2] = 20;
-    rain[13][0] = 5;
-    rain[13][1] = -25;
-    rain[13][2] = 10;
-    rain[14][0] = 55;
-    rain[14][1] = -65;
-    rain[14][2] = 18;
-    rain[15][0] = 50;
-    rain[15][1] = -40;
-    rain[15][2] = 12;
-    count = 16;
-  }
-  for (int i = 0; i < count; i++) {
-    int16_t rx = rain[i][0];
-    int16_t ry = rain[i][1];
-    int16_t rl = rain[i][2];
-    int16_t dx = (int16_t)(rl * G * 0.6f + 0.5f);
-    display.drawLine(cx + rx * G, hor + ry * G, cx + rx * G - dx,
-                     hor + ry * G + rl * G, GxEPD_BLACK);
-  }
-}
-
-// Draw one of several "no task" landscapes depending on the live weather.
-// cx,cy is the scene center (matches the original centerX,centerY).
-static void drawNoTaskIllustration(int16_t cx, int16_t cy, int16_t horizonY,
-                                   uint16_t icon) {
-  float G = 1.33f;
-
-  switch (noTaskWeather(icon)) {
-  case kClear: {
-    drawMtnRidge(cx, horizonY, G);
-    // Red Sun
-    display.fillCircle(cx - 35 * G, horizonY - 50 * G, 10 * G, GxEPD_RED);
-    // Birds flying
-    display.drawLine(cx + 30 * G, horizonY - 70 * G, cx + 34 * G,
-                     horizonY - 66 * G, GxEPD_BLACK);
-    display.drawLine(cx + 34 * G, horizonY - 66 * G, cx + 38 * G,
-                     horizonY - 70 * G, GxEPD_BLACK);
-    display.drawLine(cx + 42 * G, horizonY - 65 * G, cx + 45 * G,
-                     horizonY - 62 * G, GxEPD_BLACK);
-    display.drawLine(cx + 45 * G, horizonY - 62 * G, cx + 48 * G,
-                     horizonY - 65 * G, GxEPD_BLACK);
-    break;
-  }
-  case kClearNight: {
-    drawMtnRidge(cx, horizonY, G);
-    // Crescent Moon
-    display.fillCircle(cx - 35 * G, horizonY - 50 * G, 9 * G, GxEPD_BLACK);
-    display.fillCircle(cx - 32 * G, horizonY - 52 * G, 8 * G, GxEPD_WHITE);
-    // Stars
-    display.fillRect(cx - 10 * G, horizonY - 75 * G, 2 * G, 2 * G, GxEPD_BLACK);
-    display.fillRect(cx + 25 * G, horizonY - 60 * G, 2 * G, 2 * G, GxEPD_BLACK);
-    display.fillRect(cx + 45 * G, horizonY - 70 * G, 2 * G, 2 * G, GxEPD_BLACK);
-    break;
-  }
-  case kCloudy: {
-    drawMtnRidge(cx, horizonY, G);
-    display.fillCircle(cx - 42 * G, horizonY - 53 * G, 9 * G, GxEPD_RED);
-    display.fillRect(cx - 57 * G, horizonY - 53 * G, 35 * G, 15 * G,
-                     GxEPD_WHITE);
-    for (int i = 0; i < 3; i++) {
-      display.drawFastHLine(cx - 62 * G + i * 5 * G,
-                            horizonY - 53 * G + i * 4 * G, 30 * G, GxEPD_BLACK);
-    }
-    break;
-  }
-  case kOvercast: {
-    drawMtnRidge(cx, horizonY, G);
-    drawZenCloud(cx - 25 * G, horizonY - 35 * G, 1.2f * G);
-    drawZenCloud(cx + 25 * G, horizonY - 50 * G, 0.9f * G);
-    break;
-  }
-  case kLightRain: {
-    drawMtnRidge(cx, horizonY, G);
-    drawZenRain(cx, horizonY, 1, G);
-    break;
-  }
-  case kMediumRain: {
-    drawMtnRidge(cx, horizonY, G);
-    drawZenRain(cx, horizonY, 2, G);
-    break;
-  }
-  case kHeavyRain: {
-    drawMtnRidge(cx, horizonY, G);
-    drawZenRain(cx, horizonY, 3, G);
-    break;
-  }
-  case kThunder: {
-    drawMtnRidge(cx, horizonY, G);
-    // Striking bold lightning bolt
-    display.drawLine(cx - 30 * G, horizonY - 80 * G, cx - 10 * G,
-                     horizonY - 65 * G, GxEPD_RED);
-    display.drawLine(cx - 10 * G, horizonY - 65 * G, cx - 20 * G,
-                     horizonY - 65 * G, GxEPD_RED);
-    display.drawLine(cx - 20 * G, horizonY - 65 * G, cx + 5 * G,
-                     horizonY - 35 * G, GxEPD_RED);
-    // Thicken the top parts of the bolt for a tapering effect
-    display.drawLine(cx - 29 * G, horizonY - 80 * G, cx - 9 * G,
-                     horizonY - 65 * G, GxEPD_RED);
-    display.drawLine(cx - 9 * G, horizonY - 65 * G, cx - 19 * G,
-                     horizonY - 65 * G, GxEPD_RED);
-    display.drawLine(cx - 31 * G, horizonY - 80 * G, cx - 11 * G,
-                     horizonY - 65 * G, GxEPD_RED);
-    // Rain lines
-    int16_t th_rain[10][3] = {{-50, -70, 15}, {-40, -50, 10}, {-55, -30, 15},
-                              {-20, -75, 18}, {-10, -45, 12}, {15, -70, 20},
-                              {20, -45, 15},  {40, -60, 15},  {30, -35, 12},
-                              {50, -40, 12}};
-    for (int i = 0; i < 10; i++) {
-      int16_t rx = th_rain[i][0];
-      int16_t ry = th_rain[i][1];
-      int16_t rl = th_rain[i][2];
-      int16_t dx = (int16_t)(rl * G * 0.6f + 0.5f);
-      display.drawLine(cx + rx * G, horizonY + ry * G, cx + rx * G - dx,
-                       horizonY + ry * G + rl * G, GxEPD_BLACK);
-    }
-    break;
-  }
-  case kSnow: {
-    drawMtnRidge(cx, horizonY, G);
+static const NoTaskCopy kNoTaskCopies[NO_TASK_STYLE_COUNT][NO_TASK_WEATHER_COUNT] = {
+    // 0: kStyleInkScroll
     {
-      const float s = 0.45f * G;
-      int16_t peakX = cx;
-      int16_t peakY = horizonY + (int16_t)((300 - 450) * s);
-      // Snow cap on the mountain peak (white overlay above the ridge).
-      display.drawLine(peakX - 14 * G, peakY + 9 * G, peakX - 4 * G,
-                       peakY + 1 * G, GxEPD_WHITE);
-      display.drawLine(peakX - 4 * G, peakY + 1 * G, peakX + 6 * G,
-                       peakY + 10 * G, GxEPD_WHITE);
-      display.drawFastHLine(peakX - 14 * G, peakY + 9 * G, 20 * G, GxEPD_WHITE);
+        {"晴", "日暖风轻，且自清闲", nullptr},
+        {"夜", "月白灯暖，安然好眠", nullptr},
+        {"云", "云卷云舒，浮生半日", nullptr},
+        {"静", "烟波微沉，静坐听风", nullptr},
+        {"雨", "杏花微雨，正好小憩", nullptr},
+        {"雷", "窗外雷动，室内安然", nullptr},
+        {"雪", "寒梅映雪，万物静谧", nullptr},
+        {"雾", "山色空蒙，慢度时光", nullptr},
+        {"沙", "大漠风起，安心居室", nullptr},
+    },
+    // 1: kStyleDeskLife
+    {
+        {"晴窗猫眠", "日暖猫眠，诸事皆空", nullptr},
+        {"挑灯夜读", "灯火可亲，安然入梦", nullptr},
+        {"清茶半盏", "偷得浮生，饮茶半盏", nullptr},
+        {"一炉沉香", "天色微沉，焚香静坐", nullptr},
+        {"风铃听雨", "窗外细雨，听风放空", nullptr},
+        {"热饮避雨", "风雨窗外，安稳手边", nullptr},
+        {"红泥小炉", "围炉煮茶，雪落无声", nullptr},
+        {"沙漏慢时", "雾色朦胧，静候云开", nullptr},
+        {"闭窗文房", "风沙漫卷，静墨修心", nullptr},
+    },
+    // 2: kStyleMoonWindow (badge packed as "X|YYY" rendered with native red dot)
+    {
+        {"晴|宜放空", "阳光正好，轻松一下", nullptr},
+        {"夜|宜好眠", "月色温柔，万籁俱寂", nullptr},
+        {"云|宜漫步", "云淡风轻，悠闲一天", nullptr},
+        {"阴|宜品茗", "庭院深深，慢享时光", nullptr},
+        {"雨|宜听檐", "雨打新荷，正好小憩", nullptr},
+        {"雷|宜安居", "檐外雷急，室内心安", nullptr},
+        {"雪|宜煮茶", "疏影横斜，暗香浮动", nullptr},
+        {"雾|宜静心", "云海苍茫，不疾不徐", nullptr},
+        {"沙|宜闭户", "关窗静坐，静待清风", nullptr},
+    },
+    // 3: kStyleWoodblock
+    {
+        {"松鹤乘日", "晴空万里", "自在如风"},
+        {"星月玉兔", "星河低垂", "今夜无事"},
+        {"清风纸鸢", "云淡风轻", "乘兴而游"},
+        {"孤亭静水", "云厚天低", "心如止水"},
+        {"雨戏红鲤", "细雨生波", "鱼戏莲间"},
+        {"云雷破晓", "雷霆万钧", "一室生春"},
+        {"雪林白鹿", "林深见鹿", "雪落无尘"},
+        {"蓬莱云海", "雾锁青山", "神游物外"},
+        {"长河落日", "大漠孤烟", "静待风止"},
+    },
+};
+
+static bool decodePackBitsPROGMEM(const uint8_t *src, uint16_t srcLen,
+                                  uint8_t *dst, size_t dstLen) {
+  uint16_t sp = 0;
+  size_t dp = 0;
+  while (sp < srcLen && dp < dstLen) {
+    uint8_t ctrl = pgm_read_byte(src + sp++);
+    if (ctrl <= 127) {
+      uint16_t count = (uint16_t)ctrl + 1;
+      while (count-- > 0 && sp < srcLen && dp < dstLen) {
+        dst[dp++] = pgm_read_byte(src + sp++);
+      }
+    } else if (ctrl >= 129) {
+      uint16_t count = 257U - ctrl;
+      uint8_t val = (sp < srcLen) ? pgm_read_byte(src + sp++) : 0;
+      while (count-- > 0 && dp < dstLen) {
+        dst[dp++] = val;
+      }
     }
-    drawNoTaskSnowflake(cx - 40 * G, horizonY - 60 * G, 4 * G, GxEPD_BLACK);
-    drawNoTaskSnowflake(cx - 20 * G, horizonY - 45 * G, 3 * G, GxEPD_BLACK);
-    drawNoTaskSnowflake(cx + 10 * G, horizonY - 50 * G, 4 * G, GxEPD_BLACK);
-    drawNoTaskSnowflake(cx + 40 * G, horizonY - 65 * G, 3 * G, GxEPD_BLACK);
-    drawNoTaskSnowflake(cx - 10 * G, horizonY - 70 * G, 3 * G, GxEPD_BLACK);
+  }
+  return dp == dstLen;
+}
+
+static void drawNoTaskArtBitmap(int16_t x, int16_t y, NoTaskStyle style,
+                                NoTaskWeatherKind weather) {
+  int sIdx = (int)style;
+  int wIdx = (int)weather;
+  if (sIdx < 0 || sIdx >= NO_TASK_STYLE_COUNT)
+    sIdx = 0;
+  if (wIdx < 0 || wIdx >= NO_TASK_WEATHER_COUNT)
+    wIdx = 0;
+
+  const NoTaskArtEntry &entry = no_task_art[sIdx][wIdx];
+  uint8_t *buf = (uint8_t *)malloc(NO_TASK_ART_RAW_BYTES);
+  if (!buf)
+    return;
+
+  if (decodePackBitsPROGMEM(entry.blackData, entry.blackLen, buf,
+                            NO_TASK_ART_RAW_BYTES)) {
+    display.drawXBitmap(x, y, buf, NO_TASK_ART_W, NO_TASK_ART_H, GxEPD_BLACK);
+  }
+  if (decodePackBitsPROGMEM(entry.redData, entry.redLen, buf,
+                            NO_TASK_ART_RAW_BYTES)) {
+    display.drawXBitmap(x, y, buf, NO_TASK_ART_W, NO_TASK_ART_H, GxEPD_RED);
+  }
+  free(buf);
+}
+
+// Draw the complete "今日无待办" artwork + typography in Y=98..242.
+// Keep Y < 92 untouched so updateClockOnly() partial refresh (Y=20..90) is safe.
+static void drawNoTaskScene(NoTaskStyle style, uint16_t icon,
+                            bool hasWeather) {
+  NoTaskWeatherKind wk = noTaskWeather(icon, hasWeather);
+  const NoTaskCopy &copy = kNoTaskCopies[(int)style][(int)wk];
+
+  const int16_t artX = CLOCK_X + 8;
+  const int16_t artY = 98;
+  const char *title = "今日无待办";
+
+  u8g2Fonts.setFontMode(1);
+
+  switch (style) {
+  case kStyleInkScroll: {
+    drawNoTaskArtBitmap(artX, artY, style, wk);
+
+    // Vermilion square seal at upper-right
+    int16_t sealX = CLOCK_X + 276;
+    int16_t sealY = 104;
+    int16_t sealSize = 22;
+    display.fillRoundRect(sealX, sealY, sealSize, sealSize, 2, GxEPD_RED);
+    display.drawRect(sealX + 2, sealY + 2, sealSize - 4, sealSize - 4,
+                     GxEPD_WHITE);
+    u8g2Fonts.setFont(FONT_TEXT);
+    u8g2Fonts.setForegroundColor(GxEPD_WHITE);
+    int16_t sw = u8g2Fonts.getUTF8Width(copy.badge);
+    u8g2Fonts.setCursor(sealX + (sealSize - sw) / 2, sealY + 17);
+    u8g2Fonts.print(copy.badge);
+
+    // Right-hand calligraphy column
+    int16_t textCX = CLOCK_X + 242;
+    u8g2Fonts.setFont(FONT_TEXT);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    int16_t tw = u8g2Fonts.getUTF8Width(title);
+    u8g2Fonts.setCursor(textCX - tw / 2, 168);
+    u8g2Fonts.print(title);
+
+    display.fillRect(textCX - 17, 175, 34, 2, GxEPD_RED);
+
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    int16_t subW = u8g2Fonts.getUTF8Width(copy.sub1);
+    u8g2Fonts.setCursor(textCX - subW / 2, 198);
+    u8g2Fonts.print(copy.sub1);
+
+    // Bottom horizontal split line separating artwork from 3-day trend
+    display.drawFastHLine(CLOCK_X + 20, 242, CLOCK_W - 40, GxEPD_BLACK);
     break;
   }
-  case kFog: {
-    drawMtnRidge(cx, horizonY, G);
-    // Obscure the middle of the mountain to let the peak peek out, exposing the
-    // left peak below it
-    display.fillRect(cx - 55 * G, horizonY - 58 * G, 110 * G, 23 * G,
-                     GxEPD_WHITE); // Erases hor-58 to hor-35
-    // Fog/haze layers
-    display.drawFastHLine(cx - 45 * G, horizonY - 34 * G, 40 * G, GxEPD_BLACK);
-    display.drawFastHLine(cx + 10 * G, horizonY - 37 * G, 35 * G, GxEPD_BLACK);
-    display.drawFastHLine(cx - 20 * G, horizonY - 45 * G, 50 * G, GxEPD_BLACK);
-    display.drawFastHLine(cx - 10 * G, horizonY - 51 * G, 40 * G, GxEPD_BLACK);
-    display.drawFastHLine(cx - 30 * G, horizonY - 57 * G, 30 * G, GxEPD_BLACK);
-    display.drawFastHLine(cx + 5 * G, horizonY - 55 * G, 25 * G, GxEPD_BLACK);
+
+  case kStyleDeskLife: {
+    drawNoTaskArtBitmap(artX, artY, style, wk);
+    // Continuous tabletop line acts as the bottom divider (screen Y=222)
+    display.drawFastHLine(CLOCK_X + 12, artY + 124, CLOCK_W - 24, GxEPD_BLACK);
+
+    int16_t textX = CLOCK_X + 178;
+    display.fillCircle(textX + 3, 134, 3, GxEPD_RED);
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setForegroundColor(GxEPD_RED);
+    u8g2Fonts.setCursor(textX + 11, 138);
+    u8g2Fonts.print(copy.badge);
+
+    u8g2Fonts.setFont(FONT_TEXT);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    u8g2Fonts.setCursor(textX, 170);
+    u8g2Fonts.print(title);
+
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setCursor(textX, 194);
+    u8g2Fonts.print(copy.sub1);
     break;
   }
-  case kSand: {
-    // Smooth Sand Dunes
-    int16_t hor_old = cy + 34;
-    display.drawLine(cx - 60 * G, hor_old - 25 * G, cx - 20 * G,
-                     hor_old - 35 * G, GxEPD_BLACK);
-    display.drawLine(cx - 20 * G, hor_old - 35 * G, cx + 60 * G,
-                     hor_old - 10 * G, GxEPD_BLACK);
-    display.drawLine(cx - 60 * G, hor_old - 10 * G, cx + 10 * G,
-                     hor_old - 25 * G, GxEPD_BLACK);
-    display.drawLine(cx + 10 * G, hor_old - 25 * G, cx + 60 * G,
-                     hor_old - 5 * G, GxEPD_BLACK);
-    // Wind lines
-    for (int i = 0; i < 5; i++)
-      display.drawFastHLine(cx - 50 * G + i * 15 * G,
-                            hor_old - 60 * G + i * 8 * G, 20 * G, GxEPD_RED);
+
+  case kStyleMoonWindow: {
+    drawNoTaskArtBitmap(artX, artY, style, wk);
+
+    // Vertical vermilion divider bar
+    display.fillRect(CLOCK_X + 168, 128, 2, 76, GxEPD_RED);
+
+    int16_t textX = CLOCK_X + 180;
+    int16_t pillW = 86;
+    int16_t pillH = 20;
+    display.drawRoundRect(textX, 128, pillW, pillH, 10, GxEPD_RED);
+
+    // Parse "X|YYY" and draw a crisp native red dot between left and right text
+    char leftPart[8] = {0};
+    const char *sep = strchr(copy.badge, '|');
+    const char *rightPart = sep ? (sep + 1) : "";
+    if (sep) {
+      size_t n = (size_t)(sep - copy.badge);
+      if (n >= sizeof(leftPart))
+        n = sizeof(leftPart) - 1;
+      memcpy(leftPart, copy.badge, n);
+      leftPart[n] = '\0';
+    }
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setForegroundColor(GxEPD_RED);
+    int16_t lw = u8g2Fonts.getUTF8Width(leftPart);
+    int16_t rw = u8g2Fonts.getUTF8Width(rightPart);
+    int16_t gapW = 12;
+    int16_t groupW = lw + gapW + rw;
+    int16_t gx = textX + (pillW - groupW) / 2;
+    u8g2Fonts.setCursor(gx, 142);
+    u8g2Fonts.print(leftPart);
+    display.fillCircle(gx + lw + gapW / 2, 138, 1, GxEPD_RED);
+    u8g2Fonts.setCursor(gx + lw + gapW, 142);
+    u8g2Fonts.print(rightPart);
+
+    u8g2Fonts.setFont(FONT_TEXT);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    u8g2Fonts.setCursor(textX, 176);
+    u8g2Fonts.print(title);
+
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setCursor(textX, 200);
+    u8g2Fonts.print(copy.sub1);
+
+    // Bottom horizontal split line separating artwork from 3-day trend
+    display.drawFastHLine(CLOCK_X + 20, 242, CLOCK_W - 40, GxEPD_BLACK);
     break;
   }
-  default: {
-    drawMtnRidge(cx, horizonY, G);
+
+  case kStyleWoodblock: {
+    // Ex-libris double border acts as its own self-contained boundary (Y=98..236)
+    display.drawRect(CLOCK_X + 10, 98, 292, 138, GxEPD_BLACK);
+    display.drawRect(CLOCK_X + 14, 102, 284, 130, GxEPD_BLACK);
+
+    drawNoTaskArtBitmap(artX, artY, style, wk);
+
+    // Vertical divider inside double frame
+    display.drawFastVLine(CLOCK_X + 188, 108, 118, GxEPD_BLACK);
+
+    int16_t plaqueCX = CLOCK_X + 243;
+    int16_t badgeW = 72;
+    int16_t badgeH = 20;
+    display.fillRect(plaqueCX - badgeW / 2, 120, badgeW, badgeH, GxEPD_RED);
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setForegroundColor(GxEPD_WHITE);
+    int16_t bw = u8g2Fonts.getUTF8Width(copy.badge);
+    u8g2Fonts.setCursor(plaqueCX - bw / 2, 134);
+    u8g2Fonts.print(copy.badge);
+
+    u8g2Fonts.setFont(FONT_TEXT);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    int16_t tw = u8g2Fonts.getUTF8Width(title);
+    u8g2Fonts.setCursor(plaqueCX - tw / 2, 168);
+    u8g2Fonts.print(title);
+
+    display.fillRect(plaqueCX - 12, 176, 24, 2, GxEPD_RED);
+
+    u8g2Fonts.setFont(FONT_SUB);
+    u8g2Fonts.setForegroundColor(GxEPD_BLACK);
+    int16_t s1w = u8g2Fonts.getUTF8Width(copy.sub1);
+    u8g2Fonts.setCursor(plaqueCX - s1w / 2, 198);
+    u8g2Fonts.print(copy.sub1);
+
+    if (copy.sub2) {
+      int16_t s2w = u8g2Fonts.getUTF8Width(copy.sub2);
+      u8g2Fonts.setCursor(plaqueCX - s2w / 2, 216);
+      u8g2Fonts.print(copy.sub2);
+    }
     break;
   }
   }
@@ -1302,72 +1280,17 @@ void drawTodoList() {
   u8g2Fonts.setFontMode(1);
   u8g2Fonts.setBackgroundColor(GxEPD_WHITE);
 
-  // Determine layout area
-  // Clock ends at 140. Title "今日待办" at Y=110-130?
-  // Let's place Title at Y=120, line at 125.
-  // Todo items start at 135.
-  drawTodoTitle(115);
-
-  int16_t areaTop = 135;
-  int16_t areaBot = SCREEN_HEIGHT - 5;
-  int16_t areaLeft = CLOCK_X;
-  int16_t areaRight = CLOCK_X + CLOCK_W - 5;
-  int16_t availH = areaBot - areaTop;
-
-  // === No tasks: Upper half has illustration + text, lower half has weather
-  // temperature trend chart ===
+  // === No tasks: Upper half has week-rotating, weather-aware artwork (no
+  // "今日待办" title or redundant top rule), lower half has expanded 3-day
+  // weather & temperature trend ===
   if (!todos || todos->count == 0) {
-    int16_t centerX = CLOCK_X + CLOCK_W / 2;
-    int16_t centerY = 205; // Shifted and scaled to fit the smaller top region
-
-    // Pick the live weather condition (use 999 if there is no valid weather).
     Weather *wNow = weather_data_now();
-    uint16_t nowIcon = (weather_status() == 1 && wNow) ? wNow->icon : 999;
+    bool hasWeather = (weather_status() == 1 && wNow != nullptr);
+    uint16_t nowIcon = hasWeather ? wNow->icon : 999;
 
-    int16_t horizonY = centerY + 42; // moved down a bit to use more space
+    drawNoTaskScene(currentNoTaskStyle(), nowIcon, hasWeather);
 
-    // Upper-half no-task scene varies by current weather.
-    drawNoTaskIllustration(centerX, centerY, horizonY, nowIcon);
-
-    if (noTaskWeather(nowIcon) == kSand) {
-      int16_t hor0 = centerY + 34;
-
-      // Text line 1: "今日无待办"
-      u8g2Fonts.setFont(FONT_TODO);
-      u8g2Fonts.setForegroundColor(GxEPD_BLACK);
-      const char *line1 = "今日无待办";
-      int16_t tw1 = u8g2Fonts.getUTF8Width(line1);
-      u8g2Fonts.setCursor(centerX - tw1 / 2, hor0 + 3);
-      u8g2Fonts.print(line1);
-
-      // Text line 2: weather-aware subtitle.
-      int16_t y2 = hor0 + 19;
-      u8g2Fonts.setFont(FONT_SUB);
-      const char *line2 = noTaskSubtitle(nowIcon);
-      int16_t tw2 = u8g2Fonts.getUTF8Width(line2);
-      u8g2Fonts.setCursor(centerX - tw2 / 2, y2);
-      u8g2Fonts.print(line2);
-    } else {
-      // Text line 1: "今日无待办" (Larger font, drawn above the subtitle)
-      u8g2Fonts.setFont(FONT_TODO); // Increase font size to 16px
-      u8g2Fonts.setForegroundColor(GxEPD_BLACK);
-      const char *line1 = "今日无待办";
-      int16_t tw1 = u8g2Fonts.getUTF8Width(line1);
-      u8g2Fonts.setCursor(centerX - tw1 / 2, horizonY - 13);
-      u8g2Fonts.print(line1);
-
-      // Text line 2: weather-aware subtitle. (Baseline at the bottom of the
-      // mountain)
-      u8g2Fonts.setFont(FONT_SUB);
-      const char *line2 = noTaskSubtitle(nowIcon);
-      int16_t tw2 = u8g2Fonts.getUTF8Width(line2);
-      u8g2Fonts.setCursor(centerX - tw2 / 2, horizonY + 3);
-      u8g2Fonts.print(line2);
-    }
-
-    // Horizontal Split Line (moved up to 262 to shrink the no-tasks area and
-    // maximize space)
-    display.drawFastHLine(CLOCK_X + 20, 262, CLOCK_W - 40, GxEPD_BLACK);
+    int16_t centerX = CLOCK_X + CLOCK_W / 2;
 
     // --- Lower Half: Weather and Temperature trend ---
     DailyForecast *wFc = weather_data_daily();
@@ -1385,18 +1308,17 @@ void drawTodoList() {
         // Label (今天/明天/后天)
         u8g2Fonts.setForegroundColor(GxEPD_BLACK);
         int16_t lw = u8g2Fonts.getUTF8Width(labels[i]);
-        u8g2Fonts.setCursor(colX[i] - lw / 2, 278);
+        u8g2Fonts.setCursor(colX[i] - lw / 2, 264);
         u8g2Fonts.print(labels[i]);
 
         // Icon
-        drawWeatherBitmap(colX[i] - 12, 288, wFc->weather[i].iconDay, 24,
+        drawWeatherBitmap(colX[i] - 12, 274, wFc->weather[i].iconDay, 24,
                           GxEPD_RED);
 
         // Weather text
         u8g2Fonts.setForegroundColor(GxEPD_BLACK);
         int16_t tw = u8g2Fonts.getUTF8Width(wFc->weather[i].textDay.c_str());
-        u8g2Fonts.setCursor(colX[i] - tw / 2,
-                            328); // Adjusted baseline to Y=328 for larger font
+        u8g2Fonts.setCursor(colX[i] - tw / 2, 316);
         u8g2Fonts.print(wFc->weather[i].textDay.c_str());
       }
       LittleFS.end();
@@ -1412,8 +1334,8 @@ void drawTodoList() {
           minT = wFc->weather[i].tempMin;
       }
 
-      int16_t chartTopY = 365;
-      int16_t chartBotY = 425;
+      int16_t chartTopY = 356;
+      int16_t chartBotY = 440;
       int16_t chartH = chartBotY - chartTopY;
 
       auto getY = [&](int8_t t) -> int16_t {
@@ -1476,6 +1398,15 @@ void drawTodoList() {
 
     return;
   }
+
+  // Only draw "今日待办" header when there are active todos
+  drawTodoTitle(115);
+
+  int16_t areaTop = 135;
+  int16_t areaBot = SCREEN_HEIGHT - 5;
+  int16_t areaLeft = CLOCK_X;
+  int16_t areaRight = CLOCK_X + CLOCK_W - 5;
+  int16_t availH = areaBot - areaTop;
 
   // === Draw vertical grouped timeline ===
   int16_t colW = 22;     // Width per column
